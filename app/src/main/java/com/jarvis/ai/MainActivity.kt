@@ -397,7 +397,7 @@ private fun Stat(title: String, value: String, icon: ImageVector, modifier: Modi
 private fun TasksScreen(tasks: List<String>, add: (String) -> Unit, remove: (Int) -> Unit) {
     var draft by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        Text("Задачи сохраняются между запусками. Из другого приложения отправляй текст через «Поделиться → Jarvis AI».", color = SoftText, lineHeight = 20.sp)
+        Text("Задачи сохраняются на устройстве. Для автоматической передачи приложение-источник должно отправлять в Jarvis intent com.jarvis.ai.SYNC_TASKS; пока также доступен импорт через «Поделиться → Jarvis AI».", color = SoftText, lineHeight = 20.sp)
         OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Новая задача") }, colors = inputColors())
         Button(onClick = { if (draft.isNotBlank()) { add(draft.trim()); draft = "" } }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Add, null); Text("Добавить") }
         if (tasks.isEmpty()) Text("Задач пока нет", color = SoftText)
@@ -414,7 +414,7 @@ private fun SchoolScreen(lessons: List<String>, add: (String) -> Unit, clear: ()
     var draft by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
         Text("School 7 • 7 «Инж»", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text("Расписание сохраняется на телефоне. Для импорта из школьного приложения выбери «Поделиться → Jarvis AI». Прямая синхронизация появится, когда исходное приложение предоставит API или общий канал обмена.", color = SoftText, lineHeight = 20.sp)
+        Text("Расписание сохраняется на телефоне. School 7 может передавать его автоматически через intent com.jarvis.ai.SYNC_SCHEDULE. Пока исходное приложение не подключено к этому каналу, используй «Поделиться → Jarvis AI».", color = SoftText, lineHeight = 20.sp)
         OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Время • предмет • кабинет") }, colors = inputColors())
         Button(onClick = { if (draft.isNotBlank()) { add(draft.trim()); draft = "" } }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Add, null); Text("Добавить урок") }
         Row(verticalAlignment = Alignment.CenterVertically) { Text("Моё расписание", color = MainText, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); TextButton(onClick = clear) { Text("Очистить", color = SoftText) } }
