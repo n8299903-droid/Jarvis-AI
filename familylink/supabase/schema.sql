@@ -21,7 +21,7 @@ create table if not exists public.group_members (
 create table if not exists public.messages (
  id uuid primary key default gen_random_uuid(),
  group_id uuid not null references public.groups(id) on delete cascade,
- user_id uuid not null references auth.users(id) on delete cascade,
+ user_id uuid not null references public.profiles(id) on delete cascade,
  body text not null check(length(body) between 1 and 4000),
  created_at timestamptz not null default now()
 );
@@ -31,14 +31,14 @@ create table if not exists public.tasks (
  title text not null check(length(title) between 1 and 300),
  assignee_email text,
  done boolean not null default false,
- created_by uuid not null references auth.users(id),
+ created_by uuid not null references public.profiles(id),
  created_at timestamptz not null default now()
 );
 create table if not exists public.group_invites (
  id uuid primary key default gen_random_uuid(),
  group_id uuid not null references public.groups(id) on delete cascade,
  code text unique not null,
- created_by uuid not null references auth.users(id),
+ created_by uuid not null references public.profiles(id),
  expires_at timestamptz not null default now()+interval '7 days',
  uses_left int not null default 10 check(uses_left>=0)
 );
@@ -98,6 +98,7 @@ grant usage on schema public to authenticated;
 grant select,update on public.profiles to authenticated;
 grant select on public.groups,public.group_members to authenticated;
 grant select,insert on public.messages to authenticated;
-grant select,insert,update on public.tasks to authenticated;
+grant select,insert on public.tasks to authenticated;
+grant update(done) on public.tasks to authenticated;
 grant select on public.group_invites to authenticated;
 grant execute on function public.create_family_group(text),public.create_group_invite(uuid),public.join_family_group(text) to authenticated;
