@@ -319,7 +319,7 @@ private fun SchoolScreen(lessons: List<String>, add: (String) -> Unit, clear: ()
 private fun AiScreen(key: String, search: Boolean, instruction: String, speak: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var prompt by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf(if (key.isBlank()) "Добавь Gemini API-ключ в настройках ИИ." else "Задай вопрос, и DeepSeek ответит здесь.") }
+    var answer by remember { mutableStateOf(if (key.isBlank()) "Добавь DeepSeek API-ключ в настройках ИИ." else "Задай вопрос, и DeepSeek ответит здесь.") }
     var sources by remember { mutableStateOf(emptyList<Source>()) }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
@@ -331,7 +331,7 @@ private fun AiScreen(key: String, search: Boolean, instruction: String, speak: (
             if (prompt.isNotBlank()) scope.launch {
                 busy = true; sources = emptyList()
                 try {
-                    val r = Gemini.ask(key, "$instruction\n\nЗапрос: ${prompt.trim()}", search)
+                    val r = DeepSeek.ask(key, "$instruction\n\nЗапрос: ${prompt.trim()}", search)
                     answer = r.first; sources = r.second; speak(answer)
                 } catch (e: Exception) { answer = "Ошибка запроса: ${e.message ?: "проверь сеть и ключ"}" }
                 busy = false
@@ -358,12 +358,12 @@ private fun GraphScreen(key: String) {
         Text("Разделяю однофамильцев, указываю основания и ссылки. Не ищу частные адреса, телефоны, пароли и закрытые данные.", color = SoftText, lineHeight = 20.sp)
         OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Имя и фамилия") }, colors = inputColors())
         Button(onClick = {
-            if (key.isBlank()) { answer = "Сначала добавь Gemini API-ключ в настройках."; return@Button }
+            if (key.isBlank()) { answer = "Сначала добавь DeepSeek API-ключ в настройках."; return@Button }
             if (name.isNotBlank()) scope.launch {
                 busy = true; sources = emptyList()
                 try {
                     val q = "Используй веб-поиск. Найди публичные профессиональные сведения о человеке «$name». Не объединяй людей только по совпадению имени. Для каждого возможного совпадения укажи проверяемые признаки и степень уверенности, отделяй факты от гипотез. Не ищи и не показывай адреса проживания, личные телефоны, частные email, пароли, закрытые аккаунты, местоположение или другие чувствительные личные данные. Если данных недостаточно, скажи прямо. Приложи веб-источники."
-                    val r = Gemini.ask(key, q, true); answer = r.first; sources = r.second
+                    val r = DeepSeek.ask(key, q, true); answer = r.first; sources = r.second
                 } catch (e: Exception) { answer = "Поиск не удался: ${e.message ?: "проверь ключ и интернет"}" }
                 busy = false
             }
@@ -410,7 +410,7 @@ private fun PhoneScreen(key: String) {
             if (pending.isNotBlank()) answer = "Подтверди действие: ${when (pending) { "settings" -> "открыть системные настройки"; "browser" -> "открыть браузер"; else -> "создать будильник по указанному времени" }}"
             else if (key.isNotBlank() && command.isNotBlank()) scope.launch {
                 busy = true
-                try { answer = Gemini.ask(key, "Объясни, как безопасно выполнить на Android команду «$command». Ничего не запускай и не меняй.", false).first }
+                try { answer = DeepSeek.ask(key, "Объясни, как безопасно выполнить на Android команду «$command». Ничего не запускай и не меняй.", false).first }
                 catch (e: Exception) { answer = "Ошибка ИИ: ${e.message}" }
                 busy = false
             } else answer = "Команду не распознал. Уточни её или подключи DeepSeek."
@@ -447,7 +447,7 @@ private fun SettingsScreen(key: String, save: (String) -> Unit, clear: () -> Uni
     var message by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Подключение DeepSeek", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text("Вставь свой Gemini API-ключ. Он не добавляется в GitHub или исходный код, а хранится на устройстве в зашифрованном виде через Android Keystore.", color = SoftText, lineHeight = 21.sp)
+        Text("Вставь свой DeepSeek API-ключ. Он не добавляется в GitHub или исходный код, а хранится на устройстве в зашифрованном виде через Android Keystore.", color = SoftText, lineHeight = 21.sp)
         OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("DeepSeek API key") }, visualTransformation = PasswordVisualTransformation(), colors = inputColors())
         Button(onClick = { save(draft.trim()); message = "Ключ сохранён на устройстве." }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Save, null); Text("Сохранить ключ") }
         OutlinedButton(onClick = { clear(); draft = ""; message = "Ключ удалён." }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Delete, null); Text("Удалить ключ") }
