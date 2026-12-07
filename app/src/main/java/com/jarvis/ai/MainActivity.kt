@@ -631,7 +631,7 @@ private fun PhoneScreen(key: String) {
                     "settings" -> context.startActivity(Intent(Settings.ACTION_SETTINGS))
                     "browser" -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")))
                     "alarm" -> {
-                        val match = Regex("(\\\\d{1,2})[:.](\\\\d{2})").find(command)
+                        val match = Regex("(\\d{1,2})[:.](\\d{2})").find(command)
                         if (match == null) answer = "Не нашёл время. Напиши, например, 07:30."
                         else context.startActivity(Intent(AlarmClock.ACTION_SET_ALARM)
                             .putExtra(AlarmClock.EXTRA_HOUR, match.groupValues[1].toInt().coerceIn(0, 23))
@@ -639,7 +639,7 @@ private fun PhoneScreen(key: String) {
                             .putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis"))
                     }
                 }
-                if (pending != "alarm" || Regex("(\\\\d{1,2})[:.](\\\\d{2})").containsMatchIn(command)) answer = "Действие передано Android."
+                if (pending != "alarm" || Regex("(\\d{1,2})[:.](\\d{2})").containsMatchIn(command)) answer = "Действие передано Android."
             } catch (_: Exception) { answer = "Android не смог выполнить это действие на устройстве." }
             pending = ""
         }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF67469A))) {
