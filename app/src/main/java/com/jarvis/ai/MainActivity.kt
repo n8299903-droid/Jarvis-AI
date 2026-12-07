@@ -489,25 +489,28 @@ private fun AiScreen(key: String, search: Boolean, instruction: String, speak: (
 @Composable
 private fun GraphScreen(key: String) {
     val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf("") }
+    var firstName by remember { mutableStateOf("") }
+    var lastName by remember { mutableStateOf("") }
+    val fullName = (firstName.trim() + " " + lastName.trim()).trim()
     var answer by remember { mutableStateOf("Поиск покажет только подтверждённые публичные сведения. Совпадение имени само по себе не доказывает личность.") }
     var sources by remember { mutableStateOf(emptyList<Source>()) }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
         Text("Граф публичных связей", color = MainText, fontSize = 19.sp, fontWeight = FontWeight.Bold)
         Text("Проверяю варианты написания и разные открытые сайты, разделяю однофамильцев и показываю доказательства со ссылками. Частные данные не собираются.", color = SoftText, lineHeight = 20.sp)
-        OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Имя и фамилия") }, colors = inputColors())
+        OutlinedTextField(firstName, { firstName = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Имя") }, colors = inputColors(), singleLine = true)
+        OutlinedTextField(lastName, { lastName = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Фамилия") }, colors = inputColors(), singleLine = true)
         Button(onClick = {
-            if (key.isBlank()) { answer = "Сначала добавь DeepSeek API-ключ в настройках."; return@Button }
-            if (name.isNotBlank()) scope.launch {
+            if (key.isBlank()) { answer = "Сначала добавь API-ключ в настройках."; return@Button }
+            if (firstName.isNotBlank() && lastName.isNotBlank()) scope.launch {
                 busy = true; sources = emptyList()
                 try {
-                    val q = "Проведи тщательный поиск по открытым веб-источникам для точного имени «$name». Ищи точную фразу и разумные варианты написания на кириллице и латинице, учитывая транслитерацию, но не придумывай варианты фамилии. Проверяй официальные сайты организаций, публикации СМИ, профессиональные страницы, публичные научные и спортивные профили и другие законно доступные страницы. Составь отдельные варианты совпадений, не объединяй однофамильцев. Для каждого кандидата приведи подтверждающие факты, даты, прямые URL и уровень уверенности; укажи, какие данные не удалось подтвердить. Если надёжных источников нет, напиши «открытых подтверждений не найдено», а не выдумывай результат. Не ищи и не показывай домашние адреса, личные телефоны, частные email, закрытые аккаунты, текущее местоположение или иные чувствительные личные сведения. Используй веб-поиск и чтение найденных страниц, если доступны оба инструмента."
+                    val q = "Проведи тщательный поиск по открытым веб-источникам для точного полного имени «" + fullName + "». Ищи точную фразу и разумные варианты написания на кириллице и латинице, учитывая транслитерацию, но не придумывай варианты фамилии. Проверяй официальные сайты организаций, публикации СМИ, профессиональные страницы, публичные научные и спортивные профили и другие законно доступные страницы. Составь отдельные варианты совпадений, не объединяй однофамильцев. Для каждого кандидата приведи подтверждающие факты, даты, прямые URL и уровень уверенности; укажи, какие данные не удалось подтвердить. Если надёжных источников нет, напиши «открытых подтверждений не найдено», а не выдумывай результат. Не ищи и не показывай домашние адреса, личные телефоны, частные email, закрытые аккаунты, текущее местоположение или иные чувствительные личные сведения. Используй веб-поиск и чтение найденных страниц, если доступны оба инструмента."
                     val r = DeepSeek.ask(key, q, true); answer = r.first; sources = r.second
-                } catch (e: Exception) { answer = "Поиск не удался: ${e.message ?: "проверь ключ и интернет"}" }
+                } catch (e: Exception) { answer = "Поиск не удался: " + (e.message ?: "проверь ключ и интернет") }
                 busy = false
             }
-        }, enabled = !busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+        }, enabled = !busy && firstName.isNotBlank() && lastName.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
             if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp) else Icon(Icons.Default.Search, null)
             Spacer(Modifier.width(8.dp)); Text(if (busy) "Проверяю источники…" else "Найти и проверить")
         }
