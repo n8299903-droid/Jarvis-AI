@@ -1,5 +1,14 @@
 package com.jarvis.ai
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.speech.RecognizerIntent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import android.provider.AlarmClock
 import android.content.Context
 import android.content.Intent
@@ -56,19 +65,27 @@ private val MainText = Color(0xFFF4F0FF)
 private val SoftText = Color(0xFFD4CBE8)
 private val MutedText = Color(0xFFB8ACD2)
 
+private fun incomingPayload(intent: Intent?): String? {
+    val payload = intent?.getStringExtra("payload") ?: intent?.getStringExtra(Intent.EXTRA_TEXT) ?: return null
+    return when (intent.action) {
+        "com.jarvis.ai.SYNC_SCHEDULE" -> "[[JARVIS_SCHEDULE]]\n$payload"
+        "com.jarvis.ai.SYNC_TASKS" -> "[[JARVIS_TASKS]]\n$payload"
+        else -> payload
+    }
+}
 class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
     private var sharedText by mutableStateOf<String?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
+        sharedText = incomingPayload(intent)
         tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts?.language = Locale("ru", "RU") }
         setContent { JarvisApp(sharedText, { sharedText = null }, { tts?.speak(it, TextToSpeech.QUEUE_FLUSH, null, "jarvis") }) }
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+        sharedText = incomingPayload(intent)
     }
     override fun onDestroy() { tts?.stop(); tts?.shutdown(); super.onDestroy() }
 }
@@ -126,40 +143,77 @@ private class ApiKeyStore(context: Context) {
 
 private object DeepSeek {
     suspend fun ask(key: String, prompt: String, webSearch: Boolean = false): Pair<String, List<Source>> =
+        perform(key, JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "Ты — Jarvis, полезный русскоязычный персональный ИИ-помощник. Отвечай ясно, точно и не выдумывай факты."))
+            .put(JSONObject().put("role", "user").put("content", prompt)), webSearch)
+
+    suspend fun askWithImages(context: Context, key: String, prompt: String, webSearch: Boolean, images: List<Uri>): Pair<String, List<Source>> =
+        withContext(Dispatchers.IO) {
+            val content = JSONArray().put(JSONObject().put("type", "text").put("text", prompt))
+            images.take(10).forEach { uri ->
+                val data = imageAsDataUri(context, uri)
+                content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", data)))
+            }
+            val messages = JSONArray()
+                .put(JSONObject().put("role", "system").put("content", "Ты — Jarvis, полезный русскоязычный помощник. Анализируй приложенные изображения и отвечай по ним точно. Если изображение нечёткое или данных недостаточно, скажи об этом."))
+                .put(JSONObject().put("role", "user").put("content", content))
+            perform(key, messages, webSearch)
+        }
+
+    private fun imageAsDataUri(context: Context, uri: Uri): String {
+        val bitmap = context.contentResolver.openInputStream(uri).use { input ->
+            BitmapFactory.decodeStream(input) ?: throw IllegalArgumentException("Не удалось открыть одно из выбранных изображений.")
+        }
+        val maxSide = 1280
+        val scale = minOf(1f, maxSide.toFloat() / maxOf(bitmap.width, bitmap.height))
+        val resized = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true) else bitmap
+        val output = ByteArrayOutputStream()
+        resized.compress(Bitmap.CompressFormat.JPEG, 82, output)
+        if (resized !== bitmap) resized.recycle()
+        bitmap.recycle()
+        return "data:image/jpeg;base64," + Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
+    }
+
+    private suspend fun perform(key: String, messages: JSONArray, webSearch: Boolean): Pair<String, List<Source>> =
         withContext(Dispatchers.IO) {
             val c = URL("https://api.aijuju.rest/v1/chat/completions").openConnection() as HttpURLConnection
             try {
-                c.requestMethod = "POST"; c.connectTimeout = 20000; c.readTimeout = 90000; c.doOutput = true
+                c.requestMethod = "POST"; c.connectTimeout = 20000; c.readTimeout = 120000; c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
                 c.setRequestProperty("Authorization", "Bearer $key")
-                val messages = JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", "Ты — Jarvis, полезный русскоязычный персональный ИИ-помощник. Отвечай ясно, точно и не выдумывай факты."))
-                    .put(JSONObject().put("role", "user").put("content", prompt))
                 val body = JSONObject().put("model", "deepseek-v4.1-flash-1017")
-                    .put("messages", messages)
-                    .put("max_tokens", 1800)
+                    .put("messages", messages).put("max_tokens", 2400)
                     .put("thinking", JSONObject().put("type", "disabled"))
-                if (webSearch) body.put("tools", JSONArray().put(JSONObject().put("type", "deepseek_web_search")))
+                if (webSearch) body.put("tools", JSONArray()
+                    .put(JSONObject().put("type", "deepseek_web_search"))
+                    .put(JSONObject().put("type", "deepseek_read_url")))
                 c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 val status = c.responseCode
                 val stream = if (status in 200..299) c.inputStream else c.errorStream
                 val raw = stream.bufferedReader().use { it.readText() }
                 if (status !in 200..299) {
                     val msg = try { JSONObject(raw).optJSONObject("error")?.optString("message") } catch (_: Exception) { null }
-                    throw IllegalStateException(msg?.takeIf { it.isNotBlank() } ?: "DeepSeek API HTTP $status")
+                    throw IllegalStateException(msg?.takeIf { it.isNotBlank() } ?: "API HTTP $status: " + raw.take(500))
                 }
                 val root = JSONObject(raw)
+                if (root.has("error")) throw IllegalStateException(root.optJSONObject("error")?.optString("message") ?: "Ошибка API")
                 val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                val answer = message?.optString("content").orEmpty().trim()
-                    .ifBlank { "DeepSeek не вернул текстовый ответ." }
+                val answer = message?.optString("content").orEmpty().trim().ifBlank { "ИИ не вернул текстовый ответ. Проверь поддержку формата запроса шлюзом." }
                 val sources = mutableListOf<Source>()
+                fun addSource(title: String?, url: String?) {
+                    if (!url.isNullOrBlank() && (url.startsWith("https://") || url.startsWith("http://")))
+                        sources.add(Source(title?.takeIf { it.isNotBlank() } ?: url, url))
+                }
                 val annotations = message?.optJSONArray("annotations")
                 if (annotations != null) for (i in 0 until annotations.length()) {
-                    val annotation = annotations.optJSONObject(i) ?: continue
-                    val url = annotation.optString("url")
-                    if (url.startsWith("https://") || url.startsWith("http://")) {
-                        sources.add(Source(annotation.optString("title").ifBlank { url }, url))
-                    }
+                    val a = annotations.optJSONObject(i) ?: continue
+                    val citation = a.optJSONObject("url_citation")
+                    addSource(a.optString("title").ifBlank { citation?.optString("title") }, a.optString("url").ifBlank { citation?.optString("url") })
+                }
+                val citations = message?.optJSONArray("citations") ?: root.optJSONArray("citations")
+                if (citations != null) for (i in 0 until citations.length()) {
+                    val item = citations.optJSONObject(i)
+                    if (item != null) addSource(item.optString("title"), item.optString("url")) else addSource(null, citations.optString(i))
                 }
                 answer to sources.distinctBy { it.url }
             } finally { c.disconnect() }
@@ -179,13 +233,31 @@ private fun JarvisApp(sharedText: String?, clearShared: () -> Unit, speak: (Stri
     LaunchedEffect(tasks) { data.put("tasks", tasks) }
     LaunchedEffect(lessons) { data.put("lessons", lessons) }
     LaunchedEffect(sharedText) {
-        val text = sharedText?.trim().orEmpty()
-        if (text.isNotBlank()) {
-            val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
-            val isSchedule = Regex("\\b\\d{1,2}:\\d{2}\\s*[-–]").containsMatchIn(text) ||
-                text.contains("распис", true) || text.contains("урок", true) || text.contains("кабинет", true)
-            if (isSchedule) { lessons = (lessons + lines).distinct(); page = Page.SCHOOL; notice = "Расписание импортировано из другого приложения" }
-            else { tasks = (tasks + lines).distinct(); page = Page.TASKS; notice = "Задачи импортированы из другого приложения" }
+        val incoming = sharedText?.trim().orEmpty()
+        if (incoming.isNotBlank()) {
+            val forceSchedule = incoming.startsWith("[[JARVIS_SCHEDULE]]")
+            val forceTasks = incoming.startsWith("[[JARVIS_TASKS]]")
+            val payload = incoming.removePrefix("[[JARVIS_SCHEDULE]]").removePrefix("[[JARVIS_TASKS]]").trim()
+            val lines = try {
+                when {
+                    payload.startsWith("[") -> {
+                        val array = JSONArray(payload)
+                        (0 until array.length()).map { array.optString(it).trim() }.filter { it.isNotBlank() }
+                    }
+                    payload.startsWith("{") -> {
+                        val obj = JSONObject(payload)
+                        val array = obj.optJSONArray(if (forceSchedule) "lessons" else "tasks")
+                        if (array != null) (0 until array.length()).map { array.optString(it).trim() }.filter { it.isNotBlank() }
+                        else payload.lines().map { it.trim() }.filter { it.isNotBlank() }
+                    }
+                    else -> payload.lines().map { it.trim() }.filter { it.isNotBlank() }
+                }
+            } catch (_: Exception) { payload.lines().map { it.trim() }.filter { it.isNotBlank() } }
+            val isSchedule = forceSchedule || (!forceTasks && (
+                Regex("\\b\\d{1,2}:\\d{2}\\s*[-–]").containsMatchIn(payload) ||
+                payload.contains("распис", true) || payload.contains("урок", true) || payload.contains("кабинет", true)))
+            if (isSchedule) { lessons = (lessons + lines).distinct(); page = Page.SCHOOL; notice = "Расписание получено от School 7" }
+            else { tasks = (tasks + lines).distinct(); page = Page.TASKS; notice = "Задачи получены из другого приложения" }
             Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
             clearShared()
         }
