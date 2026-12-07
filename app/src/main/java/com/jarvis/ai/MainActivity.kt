@@ -1,16 +1,23 @@
 package com.jarvis.ai
 
+import android.app.AlarmClock
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.util.Base64
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -20,182 +27,432 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyStore
 
 private val Night = Color(0xFF090711)
-private val Panel = Color(0xFF171226)
-private val Purple = Color(0xFF9B6CFF)
-private val Muted = Color(0xFFB7ADC9)
+private val Panel = Color(0xFF19142A)
+private val Purple = Color(0xFFAC83FF)
+private val MainText = Color(0xFFF4F0FF)
+private val SoftText = Color(0xFFD4CBE8)
+private val MutedText = Color(0xFFB8ACD2)
 
 class MainActivity : ComponentActivity() {
     private var tts: TextToSpeech? = null
+    private var sharedText by mutableStateOf<String?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) tts?.language = Locale("ru", "RU")
-        }
-        setContent { JarvisApp(onSpeak = { speak(it) }) }
+        sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT)
+        tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts?.language = Locale("ru", "RU") }
+        setContent { JarvisApp(sharedText, { sharedText = null }, { tts?.speak(it, TextToSpeech.QUEUE_FLUSH, null, "jarvis") }) }
     }
-    private fun speak(text: String) { tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply") }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+    }
     override fun onDestroy() { tts?.stop(); tts?.shutdown(); super.onDestroy() }
 }
 
-private enum class Section(val title: String, val icon: ImageVector) {
+private enum class Page(val title: String, val icon: ImageVector) {
     HOME("Jarvis", Icons.Default.AutoAwesome), SCHOOL("School 7", Icons.Default.School),
-    TASKS("Задачи", Icons.Default.CheckCircle), STUDY("Учёба и ИИ", Icons.Default.MenuBook),
-    INFO("Информация", Icons.Default.Public), PHONE("Телефон", Icons.Default.PhoneAndroid),
-    GRAPH("Граф связей", Icons.Default.AccountTree)
+    TASKS("Задачи", Icons.Default.CheckCircle), STUDY("Учёба + ИИ", Icons.Default.MenuBook),
+    INFO("Информация + ИИ", Icons.Default.Public), PHONE("Телефон", Icons.Default.PhoneAndroid),
+    GRAPH("Граф связей", Icons.Default.AccountTree), SETTINGS("Настройки ИИ", Icons.Default.Tune)
+}
+private data class Source(val title: String, val url: String)
+
+private class LocalData(context: Context) {
+    private val prefs = context.getSharedPreferences("jarvis_data", Context.MODE_PRIVATE)
+    fun get(key: String): List<String> = try {
+        val a = JSONArray(prefs.getString(key, "[]") ?: "[]")
+        (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
+    } catch (_: Exception) { emptyList() }
+    fun put(key: String, values: List<String>) {
+        val a = JSONArray()
+        values.forEach { a.put(it) }
+        prefs.edit().putString(key, a.toString()).apply()
+    }
+}
+
+private class ApiKeyStore(context: Context) {
+    private val prefs = context.getSharedPreferences("jarvis_api", Context.MODE_PRIVATE)
+    private val alias = "jarvis_gemini_key"
+    private fun secretKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        return gen.generateKey()
+    }
+    fun save(value: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val bytes = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        prefs.edit().putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString("value", Base64.encodeToString(bytes, Base64.NO_WRAP)).apply()
+    }
+    fun read(): String? {
+        return try {
+            val iv = prefs.getString("iv", null) ?: return null
+            val data = prefs.getString("value", null) ?: return null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, Base64.decode(iv, Base64.NO_WRAP)))
+            String(cipher.doFinal(Base64.decode(data, Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (_: Exception) { null }
+    }
+    fun clear() { prefs.edit().clear().apply() }
+}
+
+private object Gemini {
+    suspend fun ask(key: String, prompt: String, webSearch: Boolean = false): Pair<String, List<Source>> =
+        withContext(Dispatchers.IO) {
+            val c = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent").openConnection() as HttpURLConnection
+            try {
+                c.requestMethod = "POST"; c.connectTimeout = 20000; c.readTimeout = 60000; c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json")
+                c.setRequestProperty("x-goog-api-key", key)
+                val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                    .put("generationConfig", JSONObject().put("temperature", 0.55).put("maxOutputTokens", 1800))
+                if (webSearch) body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+                c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val status = c.responseCode
+                val stream = if (status in 200..299) c.inputStream else c.errorStream
+                val raw = stream.bufferedReader().use { it.readText() }
+                if (status !in 200..299) {
+                    val msg = try { JSONObject(raw).optJSONObject("error")?.optString("message") } catch (_: Exception) { null }
+                    throw IllegalStateException(msg?.takeIf { it.isNotBlank() } ?: "Gemini API HTTP $status")
+                }
+                val root = JSONObject(raw)
+                val parts = root.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                val answer = buildString {
+                    if (parts != null) for (i in 0 until parts.length()) append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                }.trim().ifBlank { "Gemini не вернул текстовый ответ." }
+                val sources = mutableListOf<Source>()
+                val chunks = root.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
+                if (chunks != null) for (i in 0 until chunks.length()) {
+                    val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                    val uri = web.optString("uri")
+                    if (uri.startsWith("https://") || uri.startsWith("http://")) sources.add(Source(web.optString("title").ifBlank { uri }, uri))
+                }
+                answer to sources.distinctBy { it.url }
+            } finally { c.disconnect() }
+        }
 }
 
 @Composable
-private fun JarvisApp(onSpeak: (String) -> Unit) {
-    var section by remember { mutableStateOf(Section.HOME) }
-    var tasks by remember { mutableStateOf(listOf<String>()) }
-    var lessons by remember { mutableStateOf(listOf("08:30–09:15  Первый урок", "09:25–10:10  Второй урок", "10:20–11:05  Третий урок")) }
-    MaterialTheme(colorScheme = darkColorScheme(background = Night, surface = Panel, primary = Purple, onBackground = Color.White, onSurface = Color.White)) {
-        Row(Modifier.fillMaxSize().background(Night)) {
-            NavigationRail(containerColor = Color(0xFF100C1B), contentColor = Color.White) {
-                Spacer(Modifier.height(12.dp))
-                Section.entries.forEach { item ->
-                    NavigationRailItem(selected = section == item, onClick = { section = item },
-                        icon = { Icon(item.icon, contentDescription = item.title) },
-                        label = { Text(item.title, fontSize = 9.sp) }, alwaysShowLabel = false)
+private fun JarvisApp(sharedText: String?, clearShared: () -> Unit, speak: (String) -> Unit) {
+    val context = LocalContext.current
+    val data = remember { LocalData(context) }
+    val keyStore = remember { ApiKeyStore(context) }
+    var page by remember { mutableStateOf(Page.HOME) }
+    var tasks by remember { mutableStateOf(data.get("tasks")) }
+    var lessons by remember { mutableStateOf(data.get("lessons")) }
+    var apiKey by remember { mutableStateOf(keyStore.read().orEmpty()) }
+    var notice by remember { mutableStateOf("") }
+    LaunchedEffect(tasks) { data.put("tasks", tasks) }
+    LaunchedEffect(lessons) { data.put("lessons", lessons) }
+    LaunchedEffect(sharedText) {
+        val text = sharedText?.trim().orEmpty()
+        if (text.isNotBlank()) {
+            val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+            val isSchedule = Regex("\\b\\d{1,2}:\\d{2}\\s*[-–]").containsMatchIn(text) ||
+                text.contains("распис", true) || text.contains("урок", true) || text.contains("кабинет", true)
+            if (isSchedule) { lessons = (lessons + lines).distinct(); page = Page.SCHOOL; notice = "Расписание импортировано из другого приложения" }
+            else { tasks = (tasks + lines).distinct(); page = Page.TASKS; notice = "Задачи импортированы из другого приложения" }
+            Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+            clearShared()
+        }
+    }
+    MaterialTheme(colorScheme = darkColorScheme(background = Night, surface = Panel, primary = Purple, onBackground = MainText, onSurface = MainText, onSurfaceVariant = SoftText)) {
+        Column(Modifier.fillMaxSize().background(Night).padding(horizontal = 16.dp)) {
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp).background(Brush.linearGradient(listOf(Purple, Color(0xFF56318C))), CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.AutoAwesome, null, tint = Color.White)
+                }
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("JARVIS AI", color = Purple, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
+                    Text(page.title, color = MainText, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = { page = Page.SETTINGS }) { Icon(Icons.Default.Tune, "Настройки ИИ", tint = SoftText) }
+            }
+            Spacer(Modifier.height(10.dp))
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                items(Page.entries.size) { i ->
+                    val item = Page.entries[i]
+                    FilterChip(selected = page == item, onClick = { page = item },
+                        label = { Text(item.title, fontSize = 11.sp, maxLines = 1) },
+                        leadingIcon = { Icon(item.icon, null, Modifier.size(16.dp)) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF3B285D), selectedLabelColor = Color.White, labelColor = SoftText, iconColor = MutedText))
                 }
             }
-            Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                Spacer(Modifier.height(20.dp))
-                Text("JARVIS AI", color = Purple, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
-                Text(section.title, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(14.dp))
-                when (section) {
-                    Section.HOME -> HomeScreen(onSpeak, { section = it }, tasks.size)
-                    Section.SCHOOL -> SchoolScreen(lessons) { lessons = lessons + it }
-                    Section.TASKS -> TasksScreen(tasks, { tasks = tasks + it }, { tasks = tasks.filterIndexed { i, _ -> i != it } })
-                    Section.STUDY -> InfoScreen("Учёба и ИИ", "Раздел подготовлен для объяснения задач, разбора фотографий и подготовки к контрольным. Подключение ИИ-модели и безопасного серверного API будет следующим этапом.", Icons.Default.MenuBook)
-                    Section.INFO -> InfoScreen("Информация", "Здесь будет поиск по открытым источникам с прямыми ссылками, датами и проверкой достоверности. Сейчас внешний поиск ещё не подключён.", Icons.Default.Public)
-                    Section.PHONE -> InfoScreen("Управление телефоном", "Следующий этап: запуск установленных приложений, создание будильников и системные действия через Android API. Команды, меняющие настройки, будут требовать подтверждения.", Icons.Default.PhoneAndroid)
-                    Section.GRAPH -> GraphScreen()
-                }
+            Spacer(Modifier.height(10.dp))
+            if (notice.isNotBlank()) Text(notice, color = Purple, fontSize = 12.sp)
+            when (page) {
+                Page.HOME -> HomeScreen(apiKey, tasks.size, lessons.size, speak) { page = it }
+                Page.SCHOOL -> SchoolScreen(lessons, { lessons = lessons + it }, { lessons = emptyList() })
+                Page.TASKS -> TasksScreen(tasks, { tasks = tasks + it }, { tasks = tasks.filterIndexed { i, _ -> i != it } })
+                Page.STUDY -> AiScreen(apiKey, false, "Ты — терпеливый русскоязычный преподаватель. Объясняй пошагово, понятным языком, проверяй ход решения, не выдумывай данные.", speak)
+                Page.INFO -> AiScreen(apiKey, true, "Ты — исследователь открытых источников. Ищи актуальные сведения, отделяй подтверждённые факты от предположений, указывай даты и используй публичные законные источники.", speak)
+                Page.PHONE -> PhoneScreen(apiKey)
+                Page.GRAPH -> GraphScreen(apiKey)
+                Page.SETTINGS -> SettingsScreen(apiKey, { apiKey = it; keyStore.save(it) }, { apiKey = ""; keyStore.clear() })
             }
         }
     }
 }
 
 @Composable
-private fun HomeScreen(onSpeak: (String) -> Unit, navigate: (Section) -> Unit, taskCount: Int) {
+private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (String) -> Unit, navigate: (Page) -> Unit) {
+    val scope = rememberCoroutineScope()
     var prompt by remember { mutableStateOf("") }
-    var reply by remember { mutableStateOf("Привет. Я Джарвис. Пока работаю в базовом локальном режиме. Напиши команду.") }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.fillMaxWidth().height(150.dp).background(Brush.linearGradient(listOf(Color(0xFF38205F), Color(0xFF120E20))), RoundedCornerShape(26.dp)), contentAlignment = Alignment.Center) {
+    var answer by remember { mutableStateOf("Привет. Я Джарвис. Мои данные сохраняются на устройстве. Подключи Gemini API-ключ, чтобы включить полноценный ИИ.") }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.fillMaxWidth().height(166.dp).background(Brush.linearGradient(listOf(Color(0xFF43266B), Color(0xFF211632), Color(0xFF100D1B))), RoundedCornerShape(28.dp)), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(70.dp).background(Purple.copy(alpha = .18f), CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.GraphicEq, null, tint = Purple, modifier = Modifier.size(42.dp))
+                Box(Modifier.size(78.dp).background(Purple.copy(alpha = .17f), CircleShape), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(58.dp).background(Purple.copy(alpha = .16f), CircleShape), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.GraphicEq, null, tint = Color(0xFFE0D0FF), modifier = Modifier.size(38.dp))
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text("Джарвис на связи", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-                Text("Голосовой ответ доступен", color = Muted, fontSize = 12.sp)
+                Spacer(Modifier.height(9.dp))
+                Text("Джарвис на связи", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text(if (key.isBlank()) "Добавь Gemini в настройках" else "Gemini готов к работе", color = SoftText, fontSize = 12.sp)
             }
         }
-        Text("АССИСТЕНТ", color = Purple, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-        Text(reply, color = Color.White, lineHeight = 21.sp)
-        OutlinedTextField(value = prompt, onValueChange = { prompt = it }, modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Напиши Джарвису…") }, shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF403451), focusedTextColor = Color.White, unfocusedTextColor = Color.White))
+        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            Stat("Задачи", taskCount.toString(), Icons.Default.CheckCircle, Modifier.weight(1f))
+            Stat("Уроки", lessonCount.toString(), Icons.Default.School, Modifier.weight(1f))
+        }
+        Text("Спроси Джарвиса", color = MainText, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(answer, color = SoftText, lineHeight = 22.sp)
+        OutlinedTextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Напиши сообщение") }, minLines = 2, colors = inputColors())
         Button(onClick = {
-            val q = prompt.trim().lowercase()
-            reply = when {
-                q.isBlank() -> "Напиши, что нужно сделать."
-                "задач" in q -> "У тебя сейчас задач: $taskCount. Открой раздел «Задачи», чтобы посмотреть список и добавить новую."
-                "расписан" in q || "урок" in q -> "Открой School 7: там можно посмотреть и добавить уроки. Расписание пока нужно заполнить вручную."
-                "привет" in q -> "Привет! Я на связи. Чем займёмся?"
-                else -> "Я получил команду: «${prompt.trim()}». Пока доступен базовый локальный режим. Подключение полноценной ИИ-модели и интернет-поиска ещё впереди."
+            if (key.isBlank()) { answer = "Сначала добавь Gemini API-ключ в настройках."; return@Button }
+            if (prompt.isNotBlank()) scope.launch {
+                busy = true
+                try { answer = Gemini.ask(key, prompt.trim()).first; speak(answer) }
+                catch (e: Exception) { answer = "Ошибка ИИ: ${e.message ?: "проверь интернет и ключ"}" }
+                busy = false
             }
-            onSpeak(reply); prompt = ""
-        }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
-            Icon(Icons.Default.Send, null); Spacer(Modifier.width(8.dp)); Text("Отправить")
+        }, enabled = !busy && prompt.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+            if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp) else Icon(Icons.Default.Send, null)
+            Spacer(Modifier.width(8.dp)); Text(if (busy) "Думаю…" else "Отправить")
         }
-        Text("Быстрый доступ", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-        listOf(Section.SCHOOL, Section.TASKS, Section.STUDY, Section.INFO, Section.GRAPH, Section.PHONE).forEach { item ->
-            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).clickable { navigate(item) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(item.icon, null, tint = Purple); Spacer(Modifier.width(12.dp)); Text(item.title, modifier = Modifier.weight(1f)); Icon(Icons.Default.ChevronRight, null, tint = Muted)
+        Text("Быстрый доступ", color = MainText, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        listOf(Page.SCHOOL, Page.TASKS, Page.STUDY, Page.INFO, Page.PHONE, Page.GRAPH).forEach { p ->
+            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(15.dp)).clickable { navigate(p) }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(p.icon, null, tint = Purple); Spacer(Modifier.width(12.dp)); Text(p.title, color = MainText, modifier = Modifier.weight(1f)); Icon(Icons.Default.ChevronRight, null, tint = MutedText)
             }
         }
     }
 }
 
 @Composable
-private fun TasksScreen(tasks: List<String>, onAdd: (String) -> Unit, onRemove: (Int) -> Unit) {
+private fun Stat(title: String, value: String, icon: ImageVector, modifier: Modifier) {
+    Row(modifier.background(Panel, RoundedCornerShape(15.dp)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = Purple); Spacer(Modifier.width(8.dp))
+        Column { Text(value, color = MainText, fontSize = 19.sp, fontWeight = FontWeight.Bold); Text(title, color = SoftText, fontSize = 11.sp) }
+    }
+}
+
+@Composable
+private fun TasksScreen(tasks: List<String>, add: (String) -> Unit, remove: (Int) -> Unit) {
     var draft by remember { mutableStateOf("") }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Добавляй дела и отмечай выполненные. Пока список хранится в памяти открытого приложения.", color = Muted)
-        OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Новая задача") })
-        Button(onClick = { if (draft.isNotBlank()) { onAdd(draft.trim()); draft = "" } }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Add, null); Text("Добавить задачу") }
-        if (tasks.isEmpty()) Text("Пока задач нет. Подозрительно свободная жизнь.", color = Muted)
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            itemsIndexed(tasks) { index, task ->
-                Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(task, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onRemove(index) }) { Icon(Icons.Default.Delete, "Удалить", tint = Purple) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        Text("Задачи сохраняются между запусками. Из другого приложения отправляй текст через «Поделиться → Jarvis AI».", color = SoftText, lineHeight = 20.sp)
+        OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Новая задача") }, colors = inputColors())
+        Button(onClick = { if (draft.isNotBlank()) { add(draft.trim()); draft = "" } }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Add, null); Text("Добавить") }
+        if (tasks.isEmpty()) Text("Задач пока нет", color = SoftText)
+        tasks.forEachIndexed { index, task ->
+            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(13.dp)).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(task, color = MainText, modifier = Modifier.weight(1f)); IconButton(onClick = { remove(index) }) { Icon(Icons.Default.Delete, null, tint = Purple) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SchoolScreen(lessons: List<String>, add: (String) -> Unit, clear: () -> Unit) {
+    var draft by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        Text("School 7 • 7 «Инж»", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("Расписание сохраняется на телефоне. Для импорта из школьного приложения выбери «Поделиться → Jarvis AI». Прямая синхронизация появится, когда исходное приложение предоставит API или общий канал обмена.", color = SoftText, lineHeight = 20.sp)
+        OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Время • предмет • кабинет") }, colors = inputColors())
+        Button(onClick = { if (draft.isNotBlank()) { add(draft.trim()); draft = "" } }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Add, null); Text("Добавить урок") }
+        Row(verticalAlignment = Alignment.CenterVertically) { Text("Моё расписание", color = MainText, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f)); TextButton(onClick = clear) { Text("Очистить", color = SoftText) } }
+        if (lessons.isEmpty()) Text("Расписание ещё не импортировано", color = SoftText)
+        lessons.forEach { lesson -> Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(13.dp)).padding(13.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Schedule, null, tint = Purple); Spacer(Modifier.width(9.dp)); Text(lesson, color = MainText) } }
+    }
+}
+
+@Composable
+private fun AiScreen(key: String, search: Boolean, instruction: String, speak: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var prompt by remember { mutableStateOf("") }
+    var answer by remember { mutableStateOf(if (key.isBlank()) "Добавь Gemini API-ключ в настройках ИИ." else "Задай вопрос, и Gemini ответит здесь.") }
+    var sources by remember { mutableStateOf(emptyList<Source>()) }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        Text(if (search) "Gemini + поиск Google" else "Учебный помощник Gemini", color = Purple, fontWeight = FontWeight.Bold)
+        Text(if (search) "Ответы с веб-поиском и открываемыми источниками." else "Разбор домашней работы, объяснение тем и пошаговые решения.", color = SoftText)
+        OutlinedTextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text(if (search) "Что найти?" else "Что объяснить?") }, minLines = 3, colors = inputColors())
+        Button(onClick = {
+            if (key.isBlank()) { answer = "Добавь API-ключ в настройках ИИ."; return@Button }
+            if (prompt.isNotBlank()) scope.launch {
+                busy = true; sources = emptyList()
+                try {
+                    val r = Gemini.ask(key, "$instruction\n\nЗапрос: ${prompt.trim()}", search)
+                    answer = r.first; sources = r.second; speak(answer)
+                } catch (e: Exception) { answer = "Ошибка запроса: ${e.message ?: "проверь сеть и ключ"}" }
+                busy = false
+            }
+        }, enabled = !busy && prompt.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+            if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp) else Icon(Icons.Default.AutoAwesome, null)
+            Spacer(Modifier.width(8.dp)); Text(if (busy) "Обрабатываю…" else "Спросить ИИ")
+        }
+        Text(answer, color = SoftText, lineHeight = 22.sp)
+        if (sources.isNotEmpty()) Text("Источники", color = MainText, fontWeight = FontWeight.Bold)
+        sources.forEachIndexed { i, source -> SourceRow(i + 1, source) }
+    }
+}
+
+@Composable
+private fun GraphScreen(key: String) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("") }
+    var answer by remember { mutableStateOf("Поиск покажет только подтверждённые публичные сведения. Совпадение имени само по себе не доказывает личность.") }
+    var sources by remember { mutableStateOf(emptyList<Source>()) }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        Text("Граф публичных связей", color = MainText, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Text("Разделяю однофамильцев, указываю основания и ссылки. Не ищу частные адреса, телефоны, пароли и закрытые данные.", color = SoftText, lineHeight = 20.sp)
+        OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Имя и фамилия") }, colors = inputColors())
+        Button(onClick = {
+            if (key.isBlank()) { answer = "Сначала добавь Gemini API-ключ в настройках."; return@Button }
+            if (name.isNotBlank()) scope.launch {
+                busy = true; sources = emptyList()
+                try {
+                    val q = "Используй веб-поиск. Найди публичные профессиональные сведения о человеке «$name». Не объединяй людей только по совпадению имени. Для каждого возможного совпадения укажи проверяемые признаки и степень уверенности, отделяй факты от гипотез. Не ищи и не показывай адреса проживания, личные телефоны, частные email, пароли, закрытые аккаунты, местоположение или другие чувствительные личные данные. Если данных недостаточно, скажи прямо. Приложи веб-источники."
+                    val r = Gemini.ask(key, q, true); answer = r.first; sources = r.second
+                } catch (e: Exception) { answer = "Поиск не удался: ${e.message ?: "проверь ключ и интернет"}" }
+                busy = false
+            }
+        }, enabled = !busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+            if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp) else Icon(Icons.Default.Search, null)
+            Spacer(Modifier.width(8.dp)); Text(if (busy) "Проверяю источники…" else "Найти и проверить")
+        }
+        Text(answer, color = SoftText, lineHeight = 22.sp)
+        sources.forEachIndexed { i, source -> SourceRow(i + 1, source) }
+    }
+}
+
+@Composable
+private fun SourceRow(number: Int, source: Source) {
+    val context = LocalContext.current
+    Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).clickable {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.url))) }
+    }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("$number. ${source.title}", color = Color(0xFFE0D1FF), modifier = Modifier.weight(1f), lineHeight = 18.sp)
+        Icon(Icons.Default.OpenInNew, null, tint = Purple)
+    }
+}
+
+@Composable
+private fun PhoneScreen(key: String) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var command by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf("") }
+    var answer by remember { mutableStateOf("Примеры: «открой настройки», «открой браузер», «поставь будильник на 07:30». Перед выполнением попросит подтверждение.") }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        Text("Управление телефоном", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("Доступные действия выполняются только после твоего подтверждения.", color = SoftText)
+        OutlinedTextField(command, { command = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Команда для телефона") }, colors = inputColors())
+        Button(onClick = {
+            val q = command.lowercase()
+            pending = when {
+                "настройк" in q -> "settings"
+                "браузер" in q || "интернет" in q -> "browser"
+                "будильник" in q -> "alarm"
+                else -> ""
+            }
+            if (pending.isNotBlank()) answer = "Подтверди действие: ${when (pending) { "settings" -> "открыть системные настройки"; "browser" -> "открыть браузер"; else -> "создать будильник по указанному времени" }}"
+            else if (key.isNotBlank() && command.isNotBlank()) scope.launch {
+                busy = true
+                try { answer = Gemini.ask(key, "Объясни, как безопасно выполнить на Android команду «$command». Ничего не запускай и не меняй.", false).first }
+                catch (e: Exception) { answer = "Ошибка ИИ: ${e.message}" }
+                busy = false
+            } else answer = "Команду не распознал. Уточни её или подключи Gemini."
+        }, enabled = !busy && command.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+            Text(if (busy) "Обрабатываю…" else "Разобрать команду")
+        }
+        if (pending.isNotBlank()) Button(onClick = {
+            try {
+                when (pending) {
+                    "settings" -> context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                    "browser" -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")))
+                    "alarm" -> {
+                        val match = Regex("(\\d{1,2})[:.](\\d{2})").find(command)
+                        if (match == null) answer = "Не нашёл время. Напиши, например, 07:30."
+                        else context.startActivity(Intent(AlarmClock.ACTION_SET_ALARM)
+                            .putExtra(AlarmClock.EXTRA_HOUR, match.groupValues[1].toInt().coerceIn(0, 23))
+                            .putExtra(AlarmClock.EXTRA_MINUTES, match.groupValues[2].toInt().coerceIn(0, 59))
+                            .putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis"))
+                    }
                 }
-            }
+                if (pending != "alarm" || Regex("(\\d{1,2})[:.](\\d{2})").containsMatchIn(command)) answer = "Действие передано Android."
+            } catch (_: Exception) { answer = "Android не смог выполнить это действие на устройстве." }
+            pending = ""
+        }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF67469A))) {
+            Icon(Icons.Default.Check, null); Text("Подтвердить действие")
         }
+        Text(answer, color = SoftText, lineHeight = 22.sp)
     }
 }
 
 @Composable
-private fun SchoolScreen(lessons: List<String>, onAdd: (String) -> Unit) {
-    var draft by remember { mutableStateOf("") }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Моё расписание", fontWeight = FontWeight.Bold, fontSize = 20.sp)
-        Text("Добавляй строки в формате «08:30–09:15 Математика, кабинет 12». Автоматический расчёт текущего урока добавим следующим этапом.", color = Muted)
-        OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Время, предмет и кабинет") })
-        Button(onClick = { if (draft.isNotBlank()) { onAdd(draft.trim()); draft = "" } }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Add, null); Text("Добавить урок") }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            itemsIndexed(lessons) { _, lesson -> Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(14.dp)).padding(14.dp)) { Text(lesson) } }
-        }
+private fun SettingsScreen(key: String, save: (String) -> Unit, clear: () -> Unit) {
+    var draft by remember(key) { mutableStateOf(key) }
+    var message by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Подключение Gemini", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("Вставь свой Gemini API-ключ. Он не добавляется в GitHub или исходный код, а хранится на устройстве в зашифрованном виде через Android Keystore.", color = SoftText, lineHeight = 21.sp)
+        OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Gemini API key") }, visualTransformation = PasswordVisualTransformation(), colors = inputColors())
+        Button(onClick = { save(draft.trim()); message = "Ключ сохранён на устройстве." }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Save, null); Text("Сохранить ключ") }
+        OutlinedButton(onClick = { clear(); draft = ""; message = "Ключ удалён." }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Delete, null); Text("Удалить ключ") }
+        Text(message, color = Purple)
+        Text("Модель: Gemini 4 Hydrogen. Для интернет-поиска используется Google Search grounding. Для работы нужен интернет и действующий API-ключ.", color = SoftText, lineHeight = 20.sp)
     }
 }
 
 @Composable
-private fun InfoScreen(title: String, description: String, icon: ImageVector) {
-    Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(22.dp)).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(icon, null, tint = Purple, modifier = Modifier.size(36.dp)); Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text(description, color = Muted, lineHeight = 22.sp); Text("Статус: базовый модуль", color = Purple, fontSize = 12.sp)
-    }
-}
-
-@Composable
-private fun GraphScreen() {
-    var firstName by remember { mutableStateOf("") }
-    var lastName by remember { mutableStateOf("") }
-    var submitted by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Публичное исследование связей", color = Muted)
-        OutlinedTextField(firstName, { firstName = it; submitted = false }, modifier = Modifier.fillMaxWidth(), label = { Text("Имя") })
-        OutlinedTextField(lastName, { lastName = it; submitted = false }, modifier = Modifier.fillMaxWidth(), label = { Text("Фамилия") })
-        Button(onClick = { submitted = true }, enabled = firstName.isNotBlank() && lastName.isNotBlank(), colors = ButtonDefaults.buttonColors(containerColor = Purple), modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.AccountTree, null); Spacer(Modifier.width(8.dp)); Text("Построить структуру")
-        }
-        if (submitted) {
-            Text("Центральный узел: $firstName $lastName", fontWeight = FontWeight.Bold)
-            GraphNode("Публичные профили", "Нужно проверить совпадения по источникам")
-            GraphNode("Организации и проекты", "Публично подтверждённые связи")
-            GraphNode("Публикации и упоминания", "Публичные материалы и даты")
-            Text("Это пока демонстрационная структура, не результаты реального поиска. Источники и совпадения появятся после подключения поискового backend.", color = Muted, fontSize = 12.sp)
-        } else {
-            Text("Будут отображаться только публичные сведения с источниками. Закрытые контакты, адреса, пароли и утёкшие базы не используются.", color = Muted, fontSize = 12.sp)
-        }
-    }
-}
-
-@Composable
-private fun GraphNode(title: String, subtitle: String) {
-    Row(Modifier.fillMaxWidth().padding(start = 18.dp)) {
-        Box(Modifier.width(3.dp).height(42.dp).background(Purple, CircleShape))
-        Spacer(Modifier.width(12.dp))
-        Column { Text(title, fontWeight = FontWeight.SemiBold); Text(subtitle, color = Muted, fontSize = 11.sp) }
-    }
-}
+private fun inputColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = Purple, unfocusedBorderColor = Color(0xFF58466F),
+    focusedLabelColor = Color(0xFFE0D1FF), unfocusedLabelColor = SoftText,
+    focusedTextColor = MainText, unfocusedTextColor = MainText,
+    cursorColor = Purple, focusedPlaceholderColor = MutedText, unfocusedPlaceholderColor = MutedText
+)
