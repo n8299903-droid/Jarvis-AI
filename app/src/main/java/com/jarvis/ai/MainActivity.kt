@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -79,14 +80,40 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sharedText = incomingPayload(intent)
-        tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts?.language = Locale("ru", "RU") }
-        setContent { JarvisApp(sharedText, { sharedText = null }, { tts?.speak(it, TextToSpeech.QUEUE_FLUSH, null, "jarvis") }) }
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val engine = tts ?: return@TextToSpeech
+                engine.setLanguage(Locale("ru", "RU"))
+                val bestRussianVoice = engine.voices
+                    .filter { it.locale.language == "ru" }
+                    .sortedWith(compareByDescending<Voice> { it.quality }.thenBy { it.latency })
+                    .firstOrNull()
+                if (bestRussianVoice != null) engine.voice = bestRussianVoice
+                engine.setSpeechRate(0.94f)
+                engine.setPitch(0.98f)
+            }
+        }
+        setContent { JarvisApp(sharedText, { sharedText = null }, { speakNaturally(it) }) }
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         sharedText = incomingPayload(intent)
     }
+    private fun speakNaturally(rawText: String) {
+        val spoken = rawText
+            .replace(Regex("```[\\s\\S]*?```"), " ")
+            .replace(Regex("\\[([^]]+)]\\((https?://[^)]+)\\)"), "$1")
+            .replace(Regex("https?://\\S+"), " ")
+            .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s*"), "")
+            .replace(Regex("[*_~`#>]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (spoken.isNotBlank()) {
+            tts?.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, "jarvis-${System.currentTimeMillis()}")
+        }
+    }
+
     override fun onDestroy() { tts?.stop(); tts?.shutdown(); super.onDestroy() }
 }
 
@@ -586,6 +613,7 @@ private fun PhoneScreen(key: String) {
 
 @Composable
 private fun SettingsScreen(key: String, save: (String) -> Unit, clear: () -> Unit) {
+    val context = LocalContext.current
     var draft by remember(key) { mutableStateOf(key) }
     var message by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -595,6 +623,17 @@ private fun SettingsScreen(key: String, save: (String) -> Unit, clear: () -> Uni
         Button(onClick = { save(draft.trim()); message = "Ключ сохранён на устройстве." }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Save, null); Text("Сохранить ключ") }
         OutlinedButton(onClick = { clear(); draft = ""; message = "Ключ удалён." }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Delete, null); Text("Удалить ключ") }
         Text(message, color = Purple)
+        Divider(color = Color(0xFF58466F))
+        Text("Голос Джарвиса", color = MainText, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text("Используется самый качественный доступный русский голос системного движка Android. Реалистичность зависит от установленного голосового пакета.", color = SoftText, lineHeight = 20.sp)
+        OutlinedButton(onClick = {
+            runCatching { context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)) }
+                .onFailure { message = "Не удалось открыть установку голосовых данных." }
+        }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.RecordVoiceOver, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Установить более качественный голос")
+        }
         Text("Модель: DeepSeek V4.1 Flash (deepseek-v4.1-flash-1017). Для интернет-поиска используется встроенный веб-поиск DeepSeek. Для работы нужен интернет и действующий API-ключ.", color = SoftText, lineHeight = 20.sp)
     }
 }
