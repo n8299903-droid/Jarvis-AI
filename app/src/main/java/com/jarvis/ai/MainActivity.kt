@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
+import android.telephony.PhoneNumberUtils
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -580,11 +581,29 @@ private fun SourceRow(number: Int, source: Source) {
 private fun PhoneScreen(key: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var phoneNumber by remember { mutableStateOf("") }
+    var phoneResult by remember { mutableStateOf("Введи номер, чтобы проверить формат и привести его к международному виду. Поиск частных владельцев и утёкших баз здесь не выполняется.") }
     var command by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf("Примеры: «открой настройки», «открой браузер», «поставь будильник на 07:30». Перед выполнением попросит подтверждение.") }
+    var answer by remember { mutableStateOf("Примеры команд: «открой настройки», «открой браузер», «поставь будильник на 07:30». Перед выполнением попросит подтверждение.") }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        Text("Проверка номера", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("Проверка структуры номера и международного формата. Это не устанавливает личность владельца и не подтверждает, что номер активен.", color = SoftText, lineHeight = 20.sp)
+        OutlinedTextField(phoneNumber, { phoneNumber = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Номер телефона") }, colors = inputColors(), singleLine = true)
+        Button(onClick = {
+            val region = Locale.getDefault().country.ifBlank { "RU" }
+            val normalized = PhoneNumberUtils.formatNumberToE164(phoneNumber, region)
+            phoneResult = if (normalized != null) {
+                "Похоже на корректный международный формат: $normalized\nРегион разбора: $region. Активность номера и его владелец не проверялись."
+            } else {
+                "Не удалось распознать номер для региона $region. Проверь код страны и цифры."
+            }
+        }, enabled = phoneNumber.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+            Icon(Icons.Default.Search, null); Spacer(Modifier.width(8.dp)); Text("Проверить формат номера")
+        }
+        Text(phoneResult, color = SoftText, lineHeight = 21.sp)
+        Divider(color = Color(0xFF58466F))
         Text("Управление телефоном", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Text("Доступные действия выполняются только после твоего подтверждения.", color = SoftText)
         OutlinedTextField(command, { command = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Команда для телефона") }, colors = inputColors())
@@ -612,7 +631,7 @@ private fun PhoneScreen(key: String) {
                     "settings" -> context.startActivity(Intent(Settings.ACTION_SETTINGS))
                     "browser" -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com")))
                     "alarm" -> {
-                        val match = Regex("(\\d{1,2})[:.](\\d{2})").find(command)
+                        val match = Regex("(\\\\d{1,2})[:.](\\\\d{2})").find(command)
                         if (match == null) answer = "Не нашёл время. Напиши, например, 07:30."
                         else context.startActivity(Intent(AlarmClock.ACTION_SET_ALARM)
                             .putExtra(AlarmClock.EXTRA_HOUR, match.groupValues[1].toInt().coerceIn(0, 23))
@@ -620,7 +639,7 @@ private fun PhoneScreen(key: String) {
                             .putExtra(AlarmClock.EXTRA_MESSAGE, "Jarvis"))
                     }
                 }
-                if (pending != "alarm" || Regex("(\\d{1,2})[:.](\\d{2})").containsMatchIn(command)) answer = "Действие передано Android."
+                if (pending != "alarm" || Regex("(\\\\d{1,2})[:.](\\\\d{2})").containsMatchIn(command)) answer = "Действие передано Android."
             } catch (_: Exception) { answer = "Android не смог выполнить это действие на устройстве." }
             pending = ""
         }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF67469A))) {
