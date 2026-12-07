@@ -298,8 +298,8 @@ private fun JarvisApp(sharedText: String?, clearShared: () -> Unit, speak: (Stri
             val isSchedule = forceSchedule || (!forceTasks && (
                 Regex("\\b\\d{1,2}:\\d{2}\\s*[-–]").containsMatchIn(payload) ||
                 payload.contains("распис", true) || payload.contains("урок", true) || payload.contains("кабинет", true)))
-            if (isSchedule) { lessons = (lessons + lines).distinct(); page = Page.SCHOOL; notice = "Расписание получено от School 7" }
-            else { tasks = (tasks + lines).distinct(); page = Page.TASKS; notice = "Задачи получены из другого приложения" }
+            if (isSchedule) { lessons = lines; page = Page.SCHOOL; notice = "Расписание синхронизировано из School 7" }
+            else { tasks = lines; page = Page.TASKS; notice = "Список задач синхронизирован" }
             Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
             clearShared()
         }
@@ -358,6 +358,10 @@ private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (St
     var prompt by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf("Привет. Я Джарвис. Подключи API-ключ в настройках, чтобы включить ИИ.") }
     var busy by remember { mutableStateOf(false) }
+    var images by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { selected ->
+        images = (images + selected).distinct().take(10)
+    }
     val commandLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
@@ -398,6 +402,16 @@ private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (St
         Text("Спроси Джарвиса", color = MainText, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(answer, color = SoftText, lineHeight = 22.sp)
         OutlinedTextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Напиши или продиктуй сообщение") }, minLines = 2, colors = inputColors())
+        OutlinedButton(onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.AddPhotoAlternate, null); Spacer(Modifier.width(8.dp)); Text("Прикрепить фотографии (${images.size}/10)")
+        }
+        images.forEachIndexed { index, uri ->
+            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Image, null, tint = Purple)
+                Text("Фото ${index + 1}", color = MainText, modifier = Modifier.weight(1f))
+                IconButton(onClick = { images = images.filterIndexed { i, _ -> i != index } }) { Icon(Icons.Default.Close, "Удалить фото", tint = SoftText) }
+            }
+        }
         OutlinedButton(onClick = {
             if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 runCatching { wakeLauncher.launch(speechIntent("Скажи: Джарвис, помоги")) }
@@ -408,13 +422,18 @@ private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (St
         }
         Button(onClick = {
             if (key.isBlank()) { answer = "Сначала добавь API-ключ в настройках."; return@Button }
-            if (prompt.isNotBlank()) scope.launch {
+            if (prompt.isNotBlank() || images.isNotEmpty()) scope.launch {
                 busy = true
-                try { answer = DeepSeek.ask(key, prompt.trim()).first; speak(answer) }
+                try {
+                    val request = prompt.trim().ifBlank { "Проанализируй прикреплённые фотографии и расскажи, что на них." }
+                    answer = if (images.isEmpty()) DeepSeek.ask(key, request).first
+                    else DeepSeek.askWithImages(context, key, request, false, images).first
+                    speak(answer)
+                }
                 catch (e: Exception) { answer = "Ошибка ИИ: " + (e.message ?: "проверь интернет и ключ") }
                 busy = false
             }
-        }, enabled = !busy && prompt.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+        }, enabled = !busy && (prompt.isNotBlank() || images.isNotEmpty()), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
             if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp) else Icon(Icons.Default.Send, null)
             Spacer(Modifier.width(8.dp)); Text(if (busy) "Думаю…" else "Отправить")
         }
