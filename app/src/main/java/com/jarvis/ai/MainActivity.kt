@@ -583,6 +583,9 @@ private fun PhoneScreen(key: String) {
     val scope = rememberCoroutineScope()
     var phoneNumber by remember { mutableStateOf("") }
     var phoneResult by remember { mutableStateOf("Введи номер, чтобы проверить формат и привести его к международному виду. Поиск частных владельцев и утёкших баз здесь не выполняется.") }
+    var lookupAnswer by remember { mutableStateOf("Здесь появятся публичные упоминания номера: официальные контакты организаций и открытые предупреждения о спаме. Частные владельцы и утечки не ищутся.") }
+    var lookupSources by remember { mutableStateOf(emptyList<Source>()) }
+    var lookupBusy by remember { mutableStateOf(false) }
     var command by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf("Примеры команд: «открой настройки», «открой браузер», «поставь будильник на 07:30». Перед выполнением попросит подтверждение.") }
@@ -603,6 +606,37 @@ private fun PhoneScreen(key: String) {
             Icon(Icons.Default.Search, null); Spacer(Modifier.width(8.dp)); Text("Проверить формат номера")
         }
         Text(phoneResult, color = SoftText, lineHeight = 21.sp)
+        Button(onClick = {
+            val region = Locale.getDefault().country.ifBlank { "RU" }
+            val normalized = PhoneNumberUtils.formatNumberToE164(phoneNumber, region)
+            if (normalized == null) {
+                lookupAnswer = "Сначала проверь формат номера и код страны."
+            } else if (key.isBlank()) {
+                lookupAnswer = "Для поиска нужен API-ключ. Добавь его в разделе «Настройки ИИ»."
+            } else scope.launch {
+                lookupBusy = true
+                lookupSources = emptyList()
+                lookupAnswer = "Ищу только открытые и законно доступные упоминания…"
+                try {
+                    val query = "Проверь публичные упоминания телефонного номера $normalized в открытом интернете. Ищи только официально опубликованные контакты компаний, организаций, служб поддержки, публичные бизнес-каталоги и открытые предупреждения о мошеннических или спам-звонках. Не пытайся установить личность частного владельца номера. Не используй утечки, слитые базы, закрытые источники, социальную инженерию и обход ограничений доступа. Не показывай адреса проживания, личные аккаунты, личные email или другие частные данные. Разделяй подтверждённые совпадения и неподтверждённые упоминания. Для каждого вывода укажи источник и дату, если они доступны. Если надёжных совпадений нет, прямо сообщи об этом. Не выдумывай результаты и ссылки."
+                    val result = DeepSeek.ask(key, query, true)
+                    lookupAnswer = result.first
+                    lookupSources = result.second
+                } catch (e: Exception) {
+                    lookupAnswer = "Поиск не удался: " + (e.message ?: "проверь интернет и API-ключ")
+                }
+                lookupBusy = false
+            }
+        }, enabled = !lookupBusy && phoneNumber.isNotBlank(), modifier = Modifier.fillMaxWidth().height(54.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8655D8), contentColor = Color.White),
+            shape = RoundedCornerShape(18.dp), elevation = ButtonDefaults.buttonElevation(defaultElevation = 5.dp)) {
+            if (lookupBusy) CircularProgressIndicator(Modifier.size(19.dp), color = Color.White, strokeWidth = 2.dp)
+            else Icon(Icons.Default.Public, null)
+            Spacer(Modifier.width(10.dp))
+            Text(if (lookupBusy) "Проверяю открытые источники…" else "Проверить публичные упоминания", fontWeight = FontWeight.Bold)
+        }
+        Text(lookupAnswer, color = SoftText, lineHeight = 21.sp)
+        lookupSources.forEachIndexed { i, source -> SourceRow(i + 1, source) }
         Divider(color = Color(0xFF58466F))
         Text("Управление телефоном", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Text("Доступные действия выполняются только после твоего подтверждения.", color = SoftText)
