@@ -205,7 +205,7 @@ private fun JarvisApp(sharedText: String?, clearShared: () -> Unit, speak: (Stri
                     FilterChip(selected = page == item, onClick = { page = item },
                         label = { Text(item.title, fontSize = 11.sp, maxLines = 1) },
                         leadingIcon = { Icon(item.icon, null, Modifier.size(16.dp)) },
-                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF3B285D), selectedLabelColor = Color.White, labelColor = SoftText, leadingIconColor = MutedText))
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF3B285D), selectedLabelColor = Color.White, labelColor = SoftText, iconColor = MutedText))
                 }
             }
             Spacer(Modifier.height(10.dp))
