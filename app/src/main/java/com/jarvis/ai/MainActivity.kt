@@ -67,7 +67,7 @@ private val MutedText = Color(0xFFB8ACD2)
 
 private fun incomingPayload(intent: Intent?): String? {
     val payload = intent?.getStringExtra("payload") ?: intent?.getStringExtra(Intent.EXTRA_TEXT) ?: return null
-    return when (intent.action) {
+    return when (intent?.action) {
         "com.jarvis.ai.SYNC_SCHEDULE" -> "[[JARVIS_SCHEDULE]]\n$payload"
         "com.jarvis.ai.SYNC_TASKS" -> "[[JARVIS_TASKS]]\n$payload"
         else -> payload
@@ -317,7 +317,7 @@ private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (St
     var answer by remember { mutableStateOf("Привет. Я Джарвис. Подключи API-ключ в настройках, чтобы включить ИИ.") }
     var busy by remember { mutableStateOf(false) }
     val commandLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == ComponentActivity.RESULT_OK) {
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
             val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
             if (spoken.isNotBlank()) prompt = spoken
         }
