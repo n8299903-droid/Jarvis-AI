@@ -127,7 +127,7 @@ private class ApiKeyStore(context: Context) {
 private object DeepSeek {
     suspend fun ask(key: String, prompt: String, webSearch: Boolean = false): Pair<String, List<Source>> =
         withContext(Dispatchers.IO) {
-            val c = URL("https://api.deepseek.com/v1/chat/completions").openConnection() as HttpURLConnection
+            val c = URL("https://api.aijuju.rest/v1/chat/completions").openConnection() as HttpURLConnection
             try {
                 c.requestMethod = "POST"; c.connectTimeout = 20000; c.readTimeout = 90000; c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
