@@ -338,7 +338,7 @@ private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (St
         }
     }
     val wakeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == ComponentActivity.RESULT_OK) {
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
             val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
             if (spoken.contains("джарвис помоги", true) || spoken.contains("jarvis помоги", true)) {
                 runCatching { commandLauncher.launch(speechIntent("Слушаю. Продиктуй команду.")) }
