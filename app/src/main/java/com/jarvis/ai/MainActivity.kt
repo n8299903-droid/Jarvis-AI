@@ -480,14 +480,14 @@ private fun GraphScreen(key: String) {
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
         Text("Граф публичных связей", color = MainText, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-        Text("Разделяю однофамильцев, указываю основания и ссылки. Не ищу частные адреса, телефоны, пароли и закрытые данные.", color = SoftText, lineHeight = 20.sp)
+        Text("Проверяю варианты написания и разные открытые сайты, разделяю однофамильцев и показываю доказательства со ссылками. Частные данные не собираются.", color = SoftText, lineHeight = 20.sp)
         OutlinedTextField(name, { name = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Имя и фамилия") }, colors = inputColors())
         Button(onClick = {
             if (key.isBlank()) { answer = "Сначала добавь DeepSeek API-ключ в настройках."; return@Button }
             if (name.isNotBlank()) scope.launch {
                 busy = true; sources = emptyList()
                 try {
-                    val q = "Используй веб-поиск. Найди публичные профессиональные сведения о человеке «$name». Не объединяй людей только по совпадению имени. Для каждого возможного совпадения укажи проверяемые признаки и степень уверенности, отделяй факты от гипотез. Не ищи и не показывай адреса проживания, личные телефоны, частные email, пароли, закрытые аккаунты, местоположение или другие чувствительные личные данные. Если данных недостаточно, скажи прямо. Приложи веб-источники."
+                    val q = "Проведи тщательный поиск по открытым веб-источникам для точного имени «$name». Ищи точную фразу и разумные варианты написания на кириллице и латинице, учитывая транслитерацию, но не придумывай варианты фамилии. Проверяй официальные сайты организаций, публикации СМИ, профессиональные страницы, публичные научные и спортивные профили и другие законно доступные страницы. Составь отдельные варианты совпадений, не объединяй однофамильцев. Для каждого кандидата приведи подтверждающие факты, даты, прямые URL и уровень уверенности; укажи, какие данные не удалось подтвердить. Если надёжных источников нет, напиши «открытых подтверждений не найдено», а не выдумывай результат. Не ищи и не показывай домашние адреса, личные телефоны, частные email, закрытые аккаунты, текущее местоположение или иные чувствительные личные сведения. Используй веб-поиск и чтение найденных страниц, если доступны оба инструмента."
                     val r = DeepSeek.ask(key, q, true); answer = r.first; sources = r.second
                 } catch (e: Exception) { answer = "Поиск не удался: ${e.message ?: "проверь ключ и интернет"}" }
                 busy = false
@@ -572,8 +572,8 @@ private fun SettingsScreen(key: String, save: (String) -> Unit, clear: () -> Uni
     var message by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Подключение DeepSeek", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text("Вставь свой DeepSeek API-ключ. Он не добавляется в GitHub или исходный код, а хранится на устройстве в зашифрованном виде через Android Keystore.", color = SoftText, lineHeight = 21.sp)
-        OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("DeepSeek API key") }, visualTransformation = PasswordVisualTransformation(), colors = inputColors())
+        Text("Вставь API-ключ своего провайдера AIJuJu. Ключ не добавляется в GitHub или исходный код, а хранится на устройстве в зашифрованном виде через Android Keystore.", color = SoftText, lineHeight = 21.sp)
+        OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("AIJuJu API key") }, visualTransformation = PasswordVisualTransformation(), colors = inputColors())
         Button(onClick = { save(draft.trim()); message = "Ключ сохранён на устройстве." }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Save, null); Text("Сохранить ключ") }
         OutlinedButton(onClick = { clear(); draft = ""; message = "Ключ удалён." }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Delete, null); Text("Удалить ключ") }
         Text(message, color = Purple)
