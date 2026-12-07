@@ -302,12 +302,40 @@ private fun JarvisApp(sharedText: String?, clearShared: () -> Unit, speak: (Stri
     }
 }
 
+private fun speechIntent(prompt: String): Intent =
+    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+        .putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+        .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+
 @Composable
 private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (String) -> Unit, navigate: (Page) -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var prompt by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf("Привет. Я Джарвис. Мои данные сохраняются на устройстве. Подключи DeepSeek API-ключ, чтобы включить полноценный ИИ.") }
+    var answer by remember { mutableStateOf("Привет. Я Джарвис. Подключи API-ключ в настройках, чтобы включить ИИ.") }
     var busy by remember { mutableStateOf(false) }
+    val commandLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == ComponentActivity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+            if (spoken.isNotBlank()) prompt = spoken
+        }
+    }
+    val wakeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == ComponentActivity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+            if (spoken.contains("джарвис помоги", true) || spoken.contains("jarvis помоги", true)) {
+                runCatching { commandLauncher.launch(speechIntent("Слушаю. Продиктуй команду.")) }
+                    .onFailure { answer = "Не удалось запустить распознавание речи: " + it.message }
+            } else if (spoken.isNotBlank()) prompt = spoken
+        }
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) runCatching { wakeLauncher.launch(speechIntent("Скажи: Джарвис, помоги")) }
+            .onFailure { answer = "На устройстве нет доступного сервиса распознавания речи." }
+        else answer = "Для голосового ввода нужно разрешить доступ к микрофону."
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.fillMaxWidth().height(166.dp).background(Brush.linearGradient(listOf(Color(0xFF43266B), Color(0xFF211632), Color(0xFF100D1B))), RoundedCornerShape(28.dp)), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -318,7 +346,7 @@ private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (St
                 }
                 Spacer(Modifier.height(9.dp))
                 Text("Джарвис на связи", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Text(if (key.isBlank()) "Добавь DeepSeek в настройках" else "DeepSeek готов к работе", color = SoftText, fontSize = 12.sp)
+                Text(if (key.isBlank()) "Добавь API-ключ в настройках" else "DeepSeek готов к работе", color = SoftText, fontSize = 12.sp)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -327,13 +355,21 @@ private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (St
         }
         Text("Спроси Джарвиса", color = MainText, fontSize = 18.sp, fontWeight = FontWeight.Bold)
         Text(answer, color = SoftText, lineHeight = 22.sp)
-        OutlinedTextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Напиши сообщение") }, minLines = 2, colors = inputColors())
+        OutlinedTextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Напиши или продиктуй сообщение") }, minLines = 2, colors = inputColors())
+        OutlinedButton(onClick = {
+            if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                runCatching { wakeLauncher.launch(speechIntent("Скажи: Джарвис, помоги")) }
+                    .onFailure { answer = "Не найдено приложение для распознавания речи." }
+            } else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Mic, null); Spacer(Modifier.width(8.dp)); Text("Голосовой ввод • «Jarvis, помоги»")
+        }
         Button(onClick = {
-            if (key.isBlank()) { answer = "Сначала добавь DeepSeek API-ключ в настройках."; return@Button }
+            if (key.isBlank()) { answer = "Сначала добавь API-ключ в настройках."; return@Button }
             if (prompt.isNotBlank()) scope.launch {
                 busy = true
                 try { answer = DeepSeek.ask(key, prompt.trim()).first; speak(answer) }
-                catch (e: Exception) { answer = "Ошибка ИИ: ${e.message ?: "проверь интернет и ключ"}" }
+                catch (e: Exception) { answer = "Ошибка ИИ: " + (e.message ?: "проверь интернет и ключ") }
                 busy = false
             }
         }, enabled = !busy && prompt.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
@@ -390,25 +426,42 @@ private fun SchoolScreen(lessons: List<String>, add: (String) -> Unit, clear: ()
 @Composable
 private fun AiScreen(key: String, search: Boolean, instruction: String, speak: (String) -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var prompt by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf(if (key.isBlank()) "Добавь DeepSeek API-ключ в настройках ИИ." else "Задай вопрос, и DeepSeek ответит здесь.") }
+    var answer by remember { mutableStateOf(if (key.isBlank()) "Добавь API-ключ в настройках ИИ." else "Задай вопрос и прикрепи до 10 фотографий.") }
     var sources by remember { mutableStateOf(emptyList<Source>()) }
+    var images by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { selected ->
+        images = (images + selected).distinct().take(10)
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
         Text(if (search) "DeepSeek + веб-поиск" else "Учебный помощник DeepSeek", color = Purple, fontWeight = FontWeight.Bold)
-        Text(if (search) "Ответы с веб-поиском и открываемыми источниками." else "Разбор домашней работы, объяснение тем и пошаговые решения.", color = SoftText)
-        OutlinedTextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text(if (search) "Что найти?" else "Что объяснить?") }, minLines = 3, colors = inputColors())
+        Text(if (search) "Поиск по открытым веб-источникам с ссылками. Можно приложить до 10 фотографий." else "Разбор домашней работы, объяснение тем и пошаговые решения по тексту и фотографиям.", color = SoftText)
+        OutlinedTextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text(if (search) "Что найти или проверить?" else "Что объяснить?") }, minLines = 3, colors = inputColors())
+        OutlinedButton(onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.AddPhotoAlternate, null); Spacer(Modifier.width(8.dp)); Text("Выбрать фотографии из галереи")
+        }
+        Text("Прикреплено: " + images.size + "/10", color = if (images.size == 10) Purple else SoftText, fontWeight = FontWeight.Medium)
+        images.forEachIndexed { index, uri ->
+            Row(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Image, null, tint = Purple)
+                Text("Фотография " + (index + 1), color = MainText, modifier = Modifier.weight(1f))
+                IconButton(onClick = { images = images.filterIndexed { i, _ -> i != index } }) { Icon(Icons.Default.Close, "Удалить фотографию", tint = SoftText) }
+            }
+        }
         Button(onClick = {
             if (key.isBlank()) { answer = "Добавь API-ключ в настройках ИИ."; return@Button }
-            if (prompt.isNotBlank()) scope.launch {
+            if (prompt.isNotBlank() || images.isNotEmpty()) scope.launch {
                 busy = true; sources = emptyList()
                 try {
-                    val r = DeepSeek.ask(key, "$instruction\n\nЗапрос: ${prompt.trim()}", search)
+                    val query = instruction + "\n\nЗапрос пользователя: " + (prompt.ifBlank { "Проанализируй приложенные изображения и опиши, что на них видно." })
+                    val r = DeepSeek.askWithImages(context, key, query, search, images)
                     answer = r.first; sources = r.second; speak(answer)
-                } catch (e: Exception) { answer = "Ошибка запроса: ${e.message ?: "проверь сеть и ключ"}" }
+                } catch (e: Exception) { answer = "Ошибка запроса: " + (e.message ?: "проверь сеть, ключ и поддержку изображений у API-провайдера") }
                 busy = false
             }
-        }, enabled = !busy && prompt.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+        }, enabled = !busy && (prompt.isNotBlank() || images.isNotEmpty()), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
             if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp) else Icon(Icons.Default.AutoAwesome, null)
             Spacer(Modifier.width(8.dp)); Text(if (busy) "Обрабатываю…" else "Спросить ИИ")
         }
