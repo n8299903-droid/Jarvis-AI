@@ -215,6 +215,21 @@ private object DeepSeek {
                     val item = citations.optJSONObject(i)
                     if (item != null) addSource(item.optString("title"), item.optString("url")) else addSource(null, citations.optString(i))
                 }
+                val steps = message?.optJSONArray("server_tool_calls")
+                if (steps != null) for (i in 0 until steps.length()) {
+                    val step = steps.optJSONObject(i) ?: continue
+                    val calls = step.optJSONArray("calls") ?: continue
+                    for (j in 0 until calls.length()) {
+                        val call = calls.optJSONObject(j) ?: continue
+                        val results = call.optJSONArray("sources")
+                        if (results != null) for (k in 0 until results.length()) {
+                            val item = results.optJSONObject(k) ?: continue
+                            addSource(item.optString("title").ifBlank { item.optString("site_name") }, item.optString("url"))
+                        }
+                        val page = call.optJSONObject("page")
+                        if (page != null) addSource(page.optString("title"), page.optString("url"))
+                    }
+                }
                 answer to sources.distinctBy { it.url }
             } finally { c.disconnect() }
         }
