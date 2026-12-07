@@ -96,7 +96,7 @@ private class LocalData(context: Context) {
 
 private class ApiKeyStore(context: Context) {
     private val prefs = context.getSharedPreferences("jarvis_api", Context.MODE_PRIVATE)
-    private val alias = "jarvis_gemini_key"
+    private val alias = "jarvis_deepseek_key"
     private fun secretKey(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(alias, null) as? SecretKey)?.let { return it }
@@ -124,36 +124,42 @@ private class ApiKeyStore(context: Context) {
     fun clear() { prefs.edit().clear().apply() }
 }
 
-private object Gemini {
+private object DeepSeek {
     suspend fun ask(key: String, prompt: String, webSearch: Boolean = false): Pair<String, List<Source>> =
         withContext(Dispatchers.IO) {
-            val c = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent").openConnection() as HttpURLConnection
+            val c = URL("https://api.deepseek.com/chat/completions").openConnection() as HttpURLConnection
             try {
-                c.requestMethod = "POST"; c.connectTimeout = 20000; c.readTimeout = 60000; c.doOutput = true
+                c.requestMethod = "POST"; c.connectTimeout = 20000; c.readTimeout = 90000; c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
-                c.setRequestProperty("x-goog-api-key", key)
-                val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-                    .put("generationConfig", JSONObject().put("temperature", 0.55).put("maxOutputTokens", 1800))
-                if (webSearch) body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+                c.setRequestProperty("Authorization", "Bearer $key")
+                val messages = JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", "Ты — Jarvis, полезный русскоязычный персональный ИИ-помощник. Отвечай ясно, точно и не выдумывай факты."))
+                    .put(JSONObject().put("role", "user").put("content", prompt))
+                val body = JSONObject().put("model", "deepseek-flash")
+                    .put("messages", messages)
+                    .put("max_tokens", 1800)
+                    .put("thinking", JSONObject().put("type", "disabled"))
+                if (webSearch) body.put("tools", JSONArray().put(JSONObject().put("type", "deepseek_web_search")))
                 c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 val status = c.responseCode
                 val stream = if (status in 200..299) c.inputStream else c.errorStream
                 val raw = stream.bufferedReader().use { it.readText() }
                 if (status !in 200..299) {
                     val msg = try { JSONObject(raw).optJSONObject("error")?.optString("message") } catch (_: Exception) { null }
-                    throw IllegalStateException(msg?.takeIf { it.isNotBlank() } ?: "Gemini API HTTP $status")
+                    throw IllegalStateException(msg?.takeIf { it.isNotBlank() } ?: "DeepSeek API HTTP $status")
                 }
                 val root = JSONObject(raw)
-                val parts = root.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                val answer = buildString {
-                    if (parts != null) for (i in 0 until parts.length()) append(parts.optJSONObject(i)?.optString("text").orEmpty())
-                }.trim().ifBlank { "Gemini не вернул текстовый ответ." }
+                val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                val answer = message?.optString("content").orEmpty().trim()
+                    .ifBlank { "DeepSeek не вернул текстовый ответ." }
                 val sources = mutableListOf<Source>()
-                val chunks = root.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
-                if (chunks != null) for (i in 0 until chunks.length()) {
-                    val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
-                    val uri = web.optString("uri")
-                    if (uri.startsWith("https://") || uri.startsWith("http://")) sources.add(Source(web.optString("title").ifBlank { uri }, uri))
+                val annotations = message?.optJSONArray("annotations")
+                if (annotations != null) for (i in 0 until annotations.length()) {
+                    val annotation = annotations.optJSONObject(i) ?: continue
+                    val url = annotation.optString("url")
+                    if (url.startsWith("https://") || url.startsWith("http://")) {
+                        sources.add(Source(annotation.optString("title").ifBlank { url }, url))
+                    }
                 }
                 answer to sources.distinctBy { it.url }
             } finally { c.disconnect() }
@@ -228,7 +234,7 @@ private fun JarvisApp(sharedText: String?, clearShared: () -> Unit, speak: (Stri
 private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (String) -> Unit, navigate: (Page) -> Unit) {
     val scope = rememberCoroutineScope()
     var prompt by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf("Привет. Я Джарвис. Мои данные сохраняются на устройстве. Подключи Gemini API-ключ, чтобы включить полноценный ИИ.") }
+    var answer by remember { mutableStateOf("Привет. Я Джарвис. Мои данные сохраняются на устройстве. Подключи DeepSeek API-ключ, чтобы включить полноценный ИИ.") }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.fillMaxWidth().height(166.dp).background(Brush.linearGradient(listOf(Color(0xFF43266B), Color(0xFF211632), Color(0xFF100D1B))), RoundedCornerShape(28.dp)), contentAlignment = Alignment.Center) {
@@ -240,7 +246,7 @@ private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (St
                 }
                 Spacer(Modifier.height(9.dp))
                 Text("Джарвис на связи", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                Text(if (key.isBlank()) "Добавь Gemini в настройках" else "Gemini готов к работе", color = SoftText, fontSize = 12.sp)
+                Text(if (key.isBlank()) "Добавь DeepSeek в настройках" else "DeepSeek готов к работе", color = SoftText, fontSize = 12.sp)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -251,10 +257,10 @@ private fun HomeScreen(key: String, taskCount: Int, lessonCount: Int, speak: (St
         Text(answer, color = SoftText, lineHeight = 22.sp)
         OutlinedTextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Напиши сообщение") }, minLines = 2, colors = inputColors())
         Button(onClick = {
-            if (key.isBlank()) { answer = "Сначала добавь Gemini API-ключ в настройках."; return@Button }
+            if (key.isBlank()) { answer = "Сначала добавь DeepSeek API-ключ в настройках."; return@Button }
             if (prompt.isNotBlank()) scope.launch {
                 busy = true
-                try { answer = Gemini.ask(key, prompt.trim()).first; speak(answer) }
+                try { answer = DeepSeek.ask(key, prompt.trim()).first; speak(answer) }
                 catch (e: Exception) { answer = "Ошибка ИИ: ${e.message ?: "проверь интернет и ключ"}" }
                 busy = false
             }
@@ -313,11 +319,11 @@ private fun SchoolScreen(lessons: List<String>, add: (String) -> Unit, clear: ()
 private fun AiScreen(key: String, search: Boolean, instruction: String, speak: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var prompt by remember { mutableStateOf("") }
-    var answer by remember { mutableStateOf(if (key.isBlank()) "Добавь Gemini API-ключ в настройках ИИ." else "Задай вопрос, и Gemini ответит здесь.") }
+    var answer by remember { mutableStateOf(if (key.isBlank()) "Добавь Gemini API-ключ в настройках ИИ." else "Задай вопрос, и DeepSeek ответит здесь.") }
     var sources by remember { mutableStateOf(emptyList<Source>()) }
     var busy by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        Text(if (search) "Gemini + поиск Google" else "Учебный помощник Gemini", color = Purple, fontWeight = FontWeight.Bold)
+        Text(if (search) "DeepSeek + веб-поиск" else "Учебный помощник DeepSeek", color = Purple, fontWeight = FontWeight.Bold)
         Text(if (search) "Ответы с веб-поиском и открываемыми источниками." else "Разбор домашней работы, объяснение тем и пошаговые решения.", color = SoftText)
         OutlinedTextField(prompt, { prompt = it }, modifier = Modifier.fillMaxWidth(), label = { Text(if (search) "Что найти?" else "Что объяснить?") }, minLines = 3, colors = inputColors())
         Button(onClick = {
@@ -407,7 +413,7 @@ private fun PhoneScreen(key: String) {
                 try { answer = Gemini.ask(key, "Объясни, как безопасно выполнить на Android команду «$command». Ничего не запускай и не меняй.", false).first }
                 catch (e: Exception) { answer = "Ошибка ИИ: ${e.message}" }
                 busy = false
-            } else answer = "Команду не распознал. Уточни её или подключи Gemini."
+            } else answer = "Команду не распознал. Уточни её или подключи DeepSeek."
         }, enabled = !busy && command.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
             Text(if (busy) "Обрабатываю…" else "Разобрать команду")
         }
@@ -440,13 +446,13 @@ private fun SettingsScreen(key: String, save: (String) -> Unit, clear: () -> Uni
     var draft by remember(key) { mutableStateOf(key) }
     var message by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Подключение Gemini", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text("Подключение DeepSeek", color = MainText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Text("Вставь свой Gemini API-ключ. Он не добавляется в GitHub или исходный код, а хранится на устройстве в зашифрованном виде через Android Keystore.", color = SoftText, lineHeight = 21.sp)
-        OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Gemini API key") }, visualTransformation = PasswordVisualTransformation(), colors = inputColors())
+        OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(), label = { Text("DeepSeek API key") }, visualTransformation = PasswordVisualTransformation(), colors = inputColors())
         Button(onClick = { save(draft.trim()); message = "Ключ сохранён на устройстве." }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Save, null); Text("Сохранить ключ") }
         OutlinedButton(onClick = { clear(); draft = ""; message = "Ключ удалён." }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Delete, null); Text("Удалить ключ") }
         Text(message, color = Purple)
-        Text("Модель: Gemini 4 Hydrogen. Для интернет-поиска используется Google Search grounding. Для работы нужен интернет и действующий API-ключ.", color = SoftText, lineHeight = 20.sp)
+        Text("Модель: DeepSeek V4 Flash (deepseek-flash). Для интернет-поиска используется встроенный веб-поиск DeepSeek. Для работы нужен интернет и действующий API-ключ.", color = SoftText, lineHeight = 20.sp)
     }
 }
 
