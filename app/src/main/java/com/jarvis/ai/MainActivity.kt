@@ -127,7 +127,7 @@ private class ApiKeyStore(context: Context) {
 private object DeepSeek {
     suspend fun ask(key: String, prompt: String, webSearch: Boolean = false): Pair<String, List<Source>> =
         withContext(Dispatchers.IO) {
-            val c = URL("https://api.deepseek.com/chat/completions").openConnection() as HttpURLConnection
+            val c = URL("https://api.deepseek.com/v1/chat/completions").openConnection() as HttpURLConnection
             try {
                 c.requestMethod = "POST"; c.connectTimeout = 20000; c.readTimeout = 90000; c.doOutput = true
                 c.setRequestProperty("Content-Type", "application/json")
@@ -135,7 +135,7 @@ private object DeepSeek {
                 val messages = JSONArray()
                     .put(JSONObject().put("role", "system").put("content", "Ты — Jarvis, полезный русскоязычный персональный ИИ-помощник. Отвечай ясно, точно и не выдумывай факты."))
                     .put(JSONObject().put("role", "user").put("content", prompt))
-                val body = JSONObject().put("model", "deepseek-flash")
+                val body = JSONObject().put("model", "deepseek-v4.1-flash-1017")
                     .put("messages", messages)
                     .put("max_tokens", 1800)
                     .put("thinking", JSONObject().put("type", "disabled"))
@@ -452,7 +452,7 @@ private fun SettingsScreen(key: String, save: (String) -> Unit, clear: () -> Uni
         Button(onClick = { save(draft.trim()); message = "Ключ сохранён на устройстве." }, enabled = draft.isNotBlank(), modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Icon(Icons.Default.Save, null); Text("Сохранить ключ") }
         OutlinedButton(onClick = { clear(); draft = ""; message = "Ключ удалён." }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Delete, null); Text("Удалить ключ") }
         Text(message, color = Purple)
-        Text("Модель: DeepSeek V4 Flash (deepseek-flash). Для интернет-поиска используется встроенный веб-поиск DeepSeek. Для работы нужен интернет и действующий API-ключ.", color = SoftText, lineHeight = 20.sp)
+        Text("Модель: DeepSeek V4.1 Flash (deepseek-v4.1-flash-1017). Для интернет-поиска используется встроенный веб-поиск DeepSeek. Для работы нужен интернет и действующий API-ключ.", color = SoftText, lineHeight = 20.sp)
     }
 }
 
